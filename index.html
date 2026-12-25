@@ -25,6 +25,16 @@ input[type=range]{width:100%;height:44px;margin:0;accent-color:var(--acc)}
 .card .cols>*{height:50px;min-height:50px;border-radius:12px;padding:0;border:1px solid var(--line)}
 .pick{position:relative;overflow:hidden;display:grid;place-items:center;font-size:13px;color:#111;font-weight:600;background:linear-gradient(90deg,#ff8a8a,#ffe08a,#9dffb0,#8ad8ff,#d79dff)}
 .pick input{position:absolute;inset:0;width:100%;height:100%;opacity:0}
+.favs{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+.fav{position:relative;min-height:76px;text-align:left;padding:12px 14px;font-weight:550;overflow:hidden}
+.fav span{display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.fav i{display:flex;gap:6px;margin-top:10px}.fav b{flex:1;height:10px;border-radius:5px;border:1px solid var(--line)}
+.fav.empty{color:var(--mut);border-style:dashed;font-weight:400}
+.head{display:flex;justify-content:space-between;align-items:center;margin:22px 0 10px}
+h2{font-size:20px;font-weight:600;margin:0}.head button{width:auto;min-height:44px;font-size:15px}
+#edit input[type=text]{font:inherit;color:inherit;width:100%;min-height:50px;padding:10px 14px;background:var(--bg);border:1px solid var(--line);border-radius:14px;margin:8px 0}
+#edit .cols>[aria-pressed=true]{outline:3px solid var(--txt);outline-offset:2px}
+.dim{opacity:.35;pointer-events:none}
 .link{background:transparent;border:0;color:var(--mut);font-size:15px;margin-top:16px}
 #msg{position:fixed;left:18px;right:18px;bottom:28px;background:var(--txt);color:#111;padding:13px 16px;border-radius:14px;margin:auto;max-width:560px}
 </style></head><body><main>
@@ -34,12 +44,18 @@ input[type=range]{width:100%;height:44px;margin:0;accent-color:var(--acc)}
 <textarea id="code" aria-label="Code" placeholder="Code hier einfügen" autocomplete="off" autocapitalize="off" spellcheck="false"></textarea>
 <button class="main" id="save">Speichern</button></section>
 <section id="conn" hidden><button class="main" id="connect">Mit Leisten verbinden</button></section>
-<section id="ctl" hidden><div class="seg" id="who"></div>
+<section id="ctl" hidden>
+<div class="head" style="margin-top:0"><h2>Favoriten</h2><button id="fedit" aria-pressed="false">Bearbeiten</button></div>
+<div class="favs" id="favs"></div><div class="head"><h2>Steuern</h2></div><div class="seg" id="who"></div>
 <div class="card"><div class="two"><button id="on">An</button><button id="off">Aus</button></div>
 <div class="row"><span>Helligkeit</span><span id="bv">100 %</span></div>
 <input type="range" id="bri" min="1" max="100" value="100" aria-label="Helligkeit">
 <div class="row"><span>Farbe</span></div><div class="cols" id="cols"></div>
 <div class="two"><button id="white">Weiß</button><button id="fade">Farbwechsel</button></div></div></section>
+<section id="edit" hidden><div class="card" style="margin-top:0"><label for="fname">Name des Favoriten</label>
+<input type="text" id="fname" maxlength="24" autocomplete="off"></div><div id="fdev"></div>
+<div class="two" style="margin-top:16px"><button id="ftest">Ausprobieren</button><button class="main" id="fsave">Speichern</button></div>
+<div class="two" style="margin-top:8px"><button id="fdel">Favorit leeren</button><button id="fcancel">Abbrechen</button></div></section>
 <button class="link" id="reset" hidden>Zugangsdaten löschen</button>
 </main><div id="msg" role="alert" hidden></div>
 <script>
@@ -106,10 +122,10 @@ function open_(k,mac,p){const n=macRev(mac).slice(0,3).concat(p.slice(0,5)),d=cr
 
 const U=n=>"00010203-0405-0607-0809-0a0b0c0d19"+n,$=i=>document.getElementById(i);
 const KEY="meine-leisten";
-let places=null,dev=null,ch=null,key=null,place=null,mac=null,who=0,chain=Promise.resolve(),timer,want=false;
+let places=null,dev=null,ch=null,key=null,place=null,mac=null,who=0,chain=Promise.resolve(),timer,want=false,draft=null,slot=0,editing=false;
 function load(){try{places=JSON.parse(localStorage.getItem(KEY))}catch(e){places=null}}
 function msg(t){$("msg").textContent=t;$("msg").hidden=false;clearTimeout(timer);timer=setTimeout(()=>$("msg").hidden=true,7000)}
-function view(t){const c=!!key;$("setup").hidden=!!places;$("conn").hidden=!places||c;$("ctl").hidden=!c;$("reset").hidden=!places;
+function view(t){const c=!!key;$("setup").hidden=!!places;$("conn").hidden=!places||c;if(!c)draft=null;$("ctl").hidden=!c||!!draft;$("edit").hidden=!draft;$("reset").hidden=!places||!!draft;
   $("state").textContent=t||(c?"Verbunden":"Nicht verbunden")}
 const wait=ms=>new Promise(r=>setTimeout(r,ms));
 const arr=v=>Array.from(new Uint8Array(v.buffer,v.byteOffset,v.byteLength));
@@ -162,7 +178,7 @@ async function lost(){const was=key;key=null;if(!was||!want)return;view("Verbind
 $("connect").onclick=connect;
 
 // ---------- Befehle ----------
-function send(cmd,data){const w=who;chain=chain.then(async()=>{
+function send(cmd,data,w=who){chain=chain.then(async()=>{
   if(!key)throw new Error("Nicht verbunden.");
   for(const d of place.devices.filter(d=>!w||d.addr===w))
     // Ist die MAC noch unbekannt, wird der Befehl für jede Leiste verschlüsselt; falsche verwirft die Lampe
@@ -171,21 +187,67 @@ function send(cmd,data){const w=who;chain=chain.then(async()=>{
       if(ch.writeValueWithoutResponse)await ch.writeValueWithoutResponse(p);else await ch.writeValue(p);
       await wait(120)}
   }).catch(e=>msg("Befehl nicht gesendet: "+(e.message||e)))}
-const op=(cmd,a,b=0,c=0,d=0)=>send(cmd,[0xff,a,b,c,d,0,0,0,0]);
+const op=(cmd,a,b=0,c=0,d=0,w=who)=>send(cmd,[0xff,a,b,c,d,0,0,0,0],w);
 $("on").onclick=()=>op(0xd0,1,0xff);$("off").onclick=()=>op(0xd0,1,0);
 $("bri").oninput=()=>$("bv").textContent=$("bri").value+" %";
 $("bri").onchange=()=>op(0xd0,2,+$("bri").value,6);
 $("white").onclick=()=>op(0xe2,0x61,0xff);
 $("fade").onclick=()=>send(0xed,[0xff,1,0,100]);
-const rgb=n=>op(0xe2,0x60,n>>16&255,n>>8&255,n&255);
-[["Rot",0xff0000],["Orange",0xff5a00],["Gelb",0xffc800],["Grün",0x00ff00],["Türkis",0x00ffc8],["Blau",0x0000ff],["Lila",0x7800ff],["Pink",0xff0078],["Warm",0xff8c32]].forEach(([n,v])=>{
-  const b=document.createElement("button");b.style.background="#"+v.toString(16).padStart(6,"0");b.setAttribute("aria-label",n);b.onclick=()=>rgb(v);$("cols").append(b)});
+const rgb=(n,w=who)=>op(0xe2,0x60,n>>16&255,n>>8&255,n&255,w);
+const css=v=>v===-1?"#ffffff":"#"+v.toString(16).padStart(6,"0");
+const COL=[["Rot",0xff0000],["Orange",0xff5a00],["Gelb",0xffc800],["Grün",0x00ff00],["Türkis",0x00ffc8],["Blau",0x0000ff],["Lila",0x7800ff],["Pink",0xff0078],["Warm",0xff8c32]];
+COL.forEach(([n,v])=>{
+  const b=document.createElement("button");b.style.background=css(v);b.setAttribute("aria-label",n);b.onclick=()=>rgb(v);$("cols").append(b)});
 {const l=document.createElement("label"),i=document.createElement("input");l.className="pick";l.textContent="Eigene";i.type="color";i.value="#ffb867";
  i.setAttribute("aria-label","Eigene Farbe");i.onchange=()=>rgb(parseInt(i.value.slice(1),16));l.append(i);$("cols").append(l)}
 function label(d){return d.name||"Leiste "+d.addr}
 function who_(){const w=$("who");w.textContent="";w.hidden=place.devices.length<2;
   [{addr:0,name:"Alle"}].concat(place.devices).forEach(d=>{const b=document.createElement("button");b.textContent=label(d);
-    b.setAttribute("aria-pressed",who===d.addr);b.onclick=()=>{who=d.addr;who_()};w.append(b)})}
+    b.setAttribute("aria-pressed",who===d.addr);b.onclick=()=>{who=d.addr;who_()};w.append(b)});favs_()}
+
+// ---------- Favoriten: {n:Name, d:{Nr:{on,c,b}}}, c=-1 bedeutet Weiß ----------
+const FKEY="meine-leisten-favoriten";
+let favs=null;
+try{favs=JSON.parse(localStorage.getItem(FKEY))}catch(e){}
+function first(){if(Array.isArray(favs)&&favs.length===4)return;
+  const d={};place.devices.forEach((x,i)=>d[x.addr]={on:true,c:i%2?0xff0000:0x00ff00,b:50});
+  favs=[{n:"Grün und Rot",d},null,null,null]}
+function apply(f){place.devices.forEach(d=>{const s=f.d[d.addr];if(!s)return;
+  if(!s.on)return op(0xd0,1,0,0,0,d.addr);
+  op(0xd0,1,0xff,0,0,d.addr);
+  if(s.c===-1)op(0xe2,0x61,0xff,0,0,d.addr);else rgb(s.c,d.addr);
+  op(0xd0,2,s.b,6,0,d.addr)})}
+function favs_(){first();const g=$("favs");g.textContent="";
+  favs.forEach((f,i)=>{const b=document.createElement("button"),t=document.createElement("span");b.className="fav"+(f?"":" empty");
+    t.textContent=(f?(editing?"✎ ":"")+f.n:"+ Favorit "+(i+1));b.append(t);
+    if(f){const l=document.createElement("i");place.devices.forEach(d=>{const s=f.d[d.addr],e=document.createElement("b");
+      e.style.background=s&&s.on?css(s.c):"transparent";if(s&&s.on)e.style.opacity=.35+.65*s.b/100;l.append(e)});b.append(l)}
+    b.onclick=()=>f&&!editing?apply(f):edit(i);g.append(b)});
+  $("fedit").textContent=editing?"Fertig":"Bearbeiten";$("fedit").setAttribute("aria-pressed",editing)}
+$("fedit").onclick=()=>{editing=!editing;favs_()};
+function edit(i){slot=i;draft=favs[i]?JSON.parse(JSON.stringify(favs[i])):{n:"",d:{}};
+  place.devices.forEach(d=>{if(!draft.d[d.addr])draft.d[d.addr]={on:true,c:0xff8c32,b:100}});
+  $("fname").value=draft.n;$("fname").placeholder="Favorit "+(i+1);$("fdel").disabled=!favs[i];form();view();scrollTo(0,0)}
+function form(){const r=$("fdev");r.textContent="";
+  place.devices.forEach(d=>{const s=draft.d[d.addr],c=document.createElement("div");c.className="card";
+    const mk=(t,x,k)=>{const e=document.createElement(t);if(x!==undefined)e.textContent=x;if(k)e.className=k;return e};
+    c.append(mk("h2",label(d)));const sg=mk("div",undefined,"seg");sg.style.marginTop="14px";
+    [["An",true],["Aus",false]].forEach(([t,v])=>{const b=mk("button",t);b.setAttribute("aria-pressed",s.on===v);b.onclick=()=>{s.on=v;form()};sg.append(b)});
+    c.append(sg);const box=mk("div",undefined,s.on?"":"dim"),row=mk("div",undefined,"row"),val=mk("span",s.b+" %");
+    row.append(mk("span","Helligkeit"),val);const sl=mk("input");sl.type="range";sl.min=1;sl.max=100;sl.value=s.b;sl.setAttribute("aria-label","Helligkeit "+label(d));
+    sl.oninput=()=>{s.b=+sl.value;val.textContent=s.b+" %"};const g=mk("div",undefined,"cols");g.style.marginBottom="0";let hit=false;
+    COL.slice(0,8).concat([["Weiß",-1]]).forEach(([n,v])=>{const b=mk("button");b.style.background=css(v);b.setAttribute("aria-label",n);
+      if(s.c===v)hit=true;b.setAttribute("aria-pressed",s.c===v);b.onclick=()=>{s.c=v;form()};g.append(b)});
+    const l=mk("label","Eigene","pick"),ci=mk("input");ci.type="color";ci.value=css(s.c);ci.setAttribute("aria-label","Eigene Farbe "+label(d));
+    if(!hit){l.style.background=css(s.c);l.setAttribute("aria-pressed",true)}
+    ci.onchange=()=>{s.c=parseInt(ci.value.slice(1),16);form()};l.append(ci);g.append(l);
+    box.append(row,sl,g);c.append(box);r.append(c)})}
+function keep(){try{localStorage.setItem(FKEY,JSON.stringify(favs))}catch(e){msg("Favoriten konnten nicht gespeichert werden.")}
+  draft=null;editing=false;favs_();view();scrollTo(0,0)}
+$("ftest").onclick=()=>apply(draft);
+$("fsave").onclick=()=>{draft.n=$("fname").value.trim()||"Favorit "+(slot+1);favs[slot]=draft;keep()};
+$("fdel").onclick=()=>{favs[slot]=null;keep()};
+$("fcancel").onclick=()=>{draft=null;view()};
 load();view();
 if(!navigator.bluetooth)msg("Dieser Browser kann kein Bluetooth. Öffne die Seite in der App Bluefy.");
 </script></body></html>
